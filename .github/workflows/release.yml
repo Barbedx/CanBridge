@@ -1,0 +1,122 @@
+# A tag builds the car firmware (env t2can) and publishes:
+#   canbridge-t2can-X.Y.Z.bin           the app: what a board downloads (src/net/Ota.h)
+#   canbridge-t2can-X.Y.Z-factory.bin   bootloader + partitions + boot_app0 + app, USB at 0x0
+#   SHA256SUMS                          the board checks the app against it
+#
+#   vX.Y.Z      the LATEST release. Every board with automatic updates on
+#               installs it within Ota::CHECK_MS (15 min) of being on WiFi.
+#   vX.Y.Z-rcN  a PRE-RELEASE: never "latest", so no board takes it by itself.
+#               For a hand upload on a bench board before the real tag. Its
+#               image is stamped X.Y.Z-rcN (the files keep the name X.Y.Z), so
+#               the board that tried it takes the final X.Y.Z as newer.
+#
+# X.Y.Z must equal CB_VERSION in platformio.ini: the board compares the tag
+# with the version the image was built with, and a mismatch would make it
+# install the same release for ever.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+"
+
+permissions:
+  contents: write
+
+env:
+  PLATFORMIO_VERSION: "6.1.19"
+  ENV: "t2can"
+  APP_SLOT_BYTES: "3145728"       # partitions_ota_16mb.csv: app0/app1 are 0x300000
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag matches CB_VERSION
+        run: |
+          tag="$GITHUB_REF_NAME"
+          ver="${tag#v}"; ver="${ver%%-rc*}"
+          # tr: a CRLF file must not read as no version.
+          code=$(tr -d '\r' < platformio.ini | sed -n 's/^[[:space:]]*-D CB_VERSION=\\"\([^"\\]*\)\\".*$/\1/p')
+          echo "tag $tag, CB_VERSION '$code'"
+          [ -n "$code" ] || { echo "::error::no CB_VERSION parsed from platformio.ini"; exit 1; }
+          [ "$(echo "$code" | wc -l)" = "1" ] || { echo "::error::CB_VERSION is set more than once in platformio.ini"; exit 1; }
+          [ "$code" = "$ver" ] || { echo "::error::CB_VERSION is '$code', tag is $tag"; exit 1; }
+          echo "VER=$ver" >> "$GITHUB_ENV"
+          echo "STAMP=${tag#v}" >> "$GITHUB_ENV"
+          case "$tag" in *-rc*) echo "RC=1" >> "$GITHUB_ENV" ;; *) echo "RC=0" >> "$GITHUB_ENV" ;; esac
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.platformio
+            .pio/libdeps
+          key: pio-release-${{ hashFiles('platformio.ini') }}
+
+      - name: Host tests
+        run: |
+          pip install "platformio==${PLATFORMIO_VERSION}"
+          pio test -e native
+
+      - name: Build
+        env:
+          # The factory target, without touching platformio.ini.
+          PLATFORMIO_EXTRA_SCRIPTS: post:tools/factory_bin.py
+        run: |
+          # An rc is built as X.Y.Z-rcN: stamped X.Y.Z, the board that tried
+          # it would see the final X.Y.Z as already installed.
+          if [ "$STAMP" != "$VER" ]; then
+            sed -i "s/\(-D CB_VERSION=\\\\\"\)$VER\(\\\\\"\)/\1$STAMP\2/" platformio.ini
+            grep -q "CB_VERSION=.*$STAMP" platformio.ini \
+              || { echo "::error::could not stamp $STAMP into platformio.ini"; exit 1; }
+          fi
+          pio run -e "$ENV" -t factory
+          app=".pio/build/$ENV/firmware.bin"
+          # The image says its own version (the User-Agent of its GitHub
+          # requests): the one the board will compare the tag with. The whole
+          # string: X.Y.Z must not pass for X.Y.Z-rcN.
+          strings -a "$app" | grep -q -x -F "CanBridge/$STAMP" \
+            || { echo "::error::the image does not carry version $STAMP"; exit 1; }
+          # PlatformIO checks against the whole flash; the OTA slot is smaller.
+          size=$(stat -c %s "$app")
+          echo "app: $size bytes of $APP_SLOT_BYTES"
+          [ "$size" -le "$APP_SLOT_BYTES" ] \
+            || { echo "::error::the image ($size bytes) does not fit the OTA slot ($APP_SLOT_BYTES)"; exit 1; }
+          mkdir -p dist elf
+          cp "$app"                                  "dist/canbridge-$ENV-$VER.bin"
+          cp ".pio/build/$ENV/firmware-factory.bin"  "dist/canbridge-$ENV-$VER-factory.bin"
+          cp ".pio/build/$ENV/firmware.elf"          "elf/canbridge-$ENV-$VER.elf"
+          (cd dist && sha256sum *.bin > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      # For a crash's backtrace (addr2line); an artifact, so the release keeps
+      # exactly the three files the board knows.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: elf-${{ github.ref_name }}
+          path: elf/
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish
+        run: |
+          {
+            echo "Built from ${GITHUB_SHA:0:7}."
+            echo
+            echo "A board on WiFi installs \`canbridge-$ENV-$VER.bin\` by itself (docs/OTA.md)."
+            echo "First flash over USB: \`esptool --chip esp32s3 write_flash 0x0 canbridge-$ENV-$VER-factory.bin\` (wipes the settings)."
+          } > release.md
+          if [ "$RC" = "1" ]; then
+            gh release create "$GITHUB_REF_NAME" --title "CanBridge $GITHUB_REF_NAME" \
+              --notes-file release.md --prerelease --latest=false dist/*
+          else
+            gh release create "$GITHUB_REF_NAME" --title "CanBridge $VER" \
+              --notes-file release.md --latest dist/*
+          fi
