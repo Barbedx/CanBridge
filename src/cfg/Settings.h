@@ -17,7 +17,7 @@
 struct Settings {
     char     ssid[33]   = "";    // megaopen/ssid
     char     pass[65]   = "";    // megaopen/pass
-    char     repo[101]  = "";    // logpush/repo: "owner/name"; empty = no push
+    char     repo[101]  = "";    // logpush/repo: "owner/name"; none stored = Barbedx/megaopen-logs
     char     token[256] = "";    // logpush/tok: fine-grained token, contents: write on that repo
     uint32_t rate = 0;           // canbridge/rate: hand-set bit rate, 0 = auto
     uint32_t savedRate = 0;      // canbridge/savedRate: the last rate the search locked

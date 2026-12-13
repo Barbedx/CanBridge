@@ -93,7 +93,10 @@ namespace Cfg
         readStr(NS_PUSH, "repo", s.repo, sizeof(s.repo));
         readStr(NS_PUSH, "tok", s.token, sizeof(s.token));
         // What another firmware left there is not trusted to be well-formed.
-        if (!ChunkPolicy::repoOk(s.repo)) s.repo[0] = 0;
+        // No repo stored: MegaOpen's own default (its LogPush.h REPO_DEFAULT), the
+        // owner's log repo; this board's folder there is cb-XXXX. Not written to
+        // NVS, as MegaOpen does not. Nothing is pushed without a token.
+        if (!ChunkPolicy::repoOk(s.repo)) strlcpy(s.repo, "Barbedx/megaopen-logs", sizeof(s.repo));
         if (!ChunkPolicy::tokenOk(s.token)) s.token[0] = 0;
         Lock l;
         s_set = s;

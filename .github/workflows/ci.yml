@@ -1,0 +1,37 @@
+# Every push and pull request: the host tests and both firmware builds.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PLATFORMIO_VERSION: "6.1.19"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.platformio
+            .pio/libdeps
+          key: pio-ci-${{ hashFiles('platformio.ini') }}
+      - name: Host tests
+        run: |
+          pip install "platformio==${PLATFORMIO_VERSION}"
+          pio test -e native
+          python tools/cb_log.py selftest
+      - name: Build
+        run: |
+          pio run -e t2can
+          pio run -e t2can_bench
